@@ -1,0 +1,53 @@
+#cloud-config
+# Prepares the VM only. GitLab itself is installed at the exact version of the old server
+# (phase 2 in the plan), because a backup restores only onto the same version and edition.
+hostname: ${hostname}
+users:
+  - name: ops
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+%{ for k in ssh_keys ~}
+      - ${k}
+%{ endfor ~}
+
+package_update: true
+package_upgrade: true
+packages: [curl, ca-certificates, openssh-server, easy-rsa, age, lego, unattended-upgrades]
+
+disk_setup:
+  /dev/disk/by-id/virtio-data:
+    table_type: gpt
+    layout: true
+    overwrite: false
+fs_setup:
+  - device: /dev/disk/by-id/virtio-data
+    partition: auto
+    filesystem: ext4
+    label: gitlab-data
+    overwrite: false
+mounts:
+  - [LABEL=gitlab-data, ${data_mount}, ext4, "defaults,nofail,noatime", "0", "2"]
+
+swap:
+  filename: /swapfile
+  size: ${swap_size}
+  maxsize: ${swap_size}
+
+write_files:
+  - path: /etc/systemd/resolved.conf.d/internal.conf
+    content: |
+      [Resolve]
+      DNS=${resolver_ip}
+      Domains=~${internal_domain}
+  - path: /etc/sysctl.d/90-gitlab.conf
+    content: |
+      vm.swappiness=10
+
+runcmd:
+  - [systemctl, restart, systemd-resolved]
+  - [sysctl, --system]
+  - mkdir -p ${data_mount} && mount -a
+  # Adds the package repository only; install with `apt-get install gitlab-ce=<version>-ce.0`.
+  - curl -sfL https://packages.gitlab.com/install/repositories/gitlab/gitlab-ce/script.deb.sh | bash

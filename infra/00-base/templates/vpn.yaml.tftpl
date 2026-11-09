@@ -1,0 +1,65 @@
+#cloud-config
+# OpenVPN starts once the PKI files from the easy-rsa CA on the gitlab VM are copied to
+# /etc/openvpn/pki/ (see the plan, section 9): `systemctl enable --now openvpn-server@server`.
+hostname: ${hostname}
+users:
+  - name: ops
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+%{ for k in ssh_keys ~}
+      - ${k}
+%{ endfor ~}
+
+package_update: true
+package_upgrade: true
+packages: [openvpn, dnsmasq, nftables, unattended-upgrades]
+
+write_files:
+  - path: /etc/sysctl.d/90-vpn.conf
+    content: |
+      net.ipv4.ip_forward=1
+  - path: /etc/openvpn/server/server.conf
+    content: |
+      dev tun
+      proto udp
+      port ${vpn_port}
+      ca         /etc/openvpn/pki/ca.crt
+      cert       /etc/openvpn/pki/server.crt
+      key        /etc/openvpn/pki/server.key
+      crl-verify /etc/openvpn/pki/crl.pem
+      tls-crypt-v2 /etc/openvpn/pki/tls-crypt-v2-server.key
+      dh none
+      remote-cert-tls client
+      tls-version-min 1.2
+      data-ciphers AES-256-GCM:CHACHA20-POLY1305
+      topology subnet
+      server ${cidrhost(vpn_client_cidr, 0)} ${cidrnetmask(vpn_client_cidr)}
+      push "route ${cidrhost(vpc_cidr, 0)} ${cidrnetmask(vpc_cidr)}"
+      push "dhcp-option DNS ${vpn_ip}"
+      push "dhcp-option DOMAIN ${internal_domain}"
+      keepalive 10 60
+      user nobody
+      group nogroup
+      persist-key
+      persist-tun
+      verb 3
+  # Internal names only; everything else goes to the VPC resolver (second address of the subnet).
+  - path: /etc/dnsmasq.d/internal.conf
+    content: |
+      listen-address=${vpn_ip}
+      bind-interfaces
+      no-resolv
+      server=${vpc_resolver}
+      domain-needed
+      bogus-priv
+%{ for name, addr in dns_hosts ~}
+      address=/${name}.${internal_domain}/${addr}
+%{ endfor ~}
+      local=/${internal_domain}/
+
+runcmd:
+  - [sysctl, --system]
+  - [systemctl, restart, dnsmasq]
+  - mkdir -p /etc/openvpn/pki && chmod 700 /etc/openvpn/pki

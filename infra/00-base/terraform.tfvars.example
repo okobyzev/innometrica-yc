@@ -1,0 +1,24 @@
+# Required.
+cloud_id                 = "b1g..."
+folder_id                = "b1g..."
+service_account_key_file = "~/.config/yandex-cloud/terraform-sa-key.json"
+
+admin_ssh_keys = [
+  "ssh-ed25519 AAAA... alice-laptop",
+]
+
+# Fixed office/home IPs for break-glass SSH to the vpn VM when OpenVPN is down.
+breakglass_ssh_cidrs = ["203.0.113.10/32"]
+
+# Everything below has defaults in variables.tf; override only what differs.
+# A map variable is replaced as a whole, so copy the full `vms` default before editing it.
+#
+# subnets = {
+#   a = { zone = "ru-central1-a", cidr = "10.10.1.0/24" }
+#   e = { zone = "ru-central1-e", cidr = "10.10.2.0/24" }
+#   d = { zone = "ru-central1-d", cidr = "10.10.3.0/24" }
+# }
+# vpn            = { client_cidr = "10.8.0.0/24", port = 1194 }
+# public_hosts   = ["app", "api"]
+# internal_hosts = { gitlab = "gitlab", registry = "gitlab", k3s = "k3s-prod", grafana = "k3s-prod", staging-api = "k3s-prod" }
+# object_lock_days = 14
