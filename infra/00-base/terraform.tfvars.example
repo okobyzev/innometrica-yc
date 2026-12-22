@@ -1,7 +1,7 @@
 # Required.
-cloud_id                 = "b1g..."
-folder_id                = "b1g..."
-service_account_key_file = "~/.config/yandex-cloud/terraform-sa-key.json"
+cloud_id  = "b1g..."
+folder_id = "b1g..."
+# API auth is the existing terraform account's IAM token: export YC_TOKEN=...
 
 admin_ssh_keys = [
   "ssh-ed25519 AAAA... alice-laptop",

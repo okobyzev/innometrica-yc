@@ -10,12 +10,6 @@ variable "folder_id" {
   type = string
 }
 
-variable "service_account_key_file" {
-  description = "Authorized key (JSON) of the terraform service account. Leave null to use YC_TOKEN / YC_SERVICE_ACCOUNT_KEY_FILE."
-  type        = string
-  default     = null
-}
-
 variable "default_zone" {
   type    = string
   default = "ru-central1-a"
@@ -85,7 +79,9 @@ variable "breakglass_ssh_cidrs" {
 # whole GB; at 20 or 50, 2 or 4 vCPUs and 0.5-4 GB per vCPU in 0.5 GB steps.
 variable "vms" {
   description = <<-EOT
-    role: k3s-server | k3s-agent | gitlab | vpn. Exactly one k3s-server.
+    role: k3s-server | k3s-agent | gitlab. One k3s-server in each zone (etcd quorum).
+    cluster_init: the first server. The other servers join it.
+    vpn: OpenVPN and dnsmasq run on this VM. Exactly one, and it is a k3s server.
     public_ip: reserve a static public IP (zonal, so it follows the VM only within its zone).
     security_groups: any of internal, web, vpn.
   EOT
@@ -98,49 +94,67 @@ variable "vms" {
     core_fraction   = number
     boot_disk_gb    = number
     data_disk_gb    = number
+    data_disk_type  = optional(string)
     data_mount      = optional(string, "")
     public_ip       = bool
     security_groups = list(string)
+    cluster_init    = optional(bool, false)
+    vpn             = optional(bool, false)
+    kubelet_args    = optional(list(string))
     k3s_labels      = optional(list(string), [])
     k3s_taints      = optional(list(string), [])
   }))
   default = {
     k3s-prod = {
       role       = "k3s-server", subnet = "a", ip = "10.10.1.10"
-      cores      = 6, memory = 12, core_fraction = 100, boot_disk_gb = 40, data_disk_gb = 100
-      data_mount = "/var/lib/rancher/k3s/storage"
-      public_ip  = true, security_groups = ["internal", "web"]
-      k3s_labels = ["tier=prod", "svccontroller.k3s.cattle.io/enablelb=true"]
+      cores      = 6, memory = 12, core_fraction = 100, boot_disk_gb = 20, data_disk_gb = 16
+      data_disk_type = "network-ssd"
+      data_mount     = "/var/lib/rancher/k3s/storage"
+      public_ip    = true, security_groups = ["internal", "web"]
+      cluster_init = true
+      k3s_labels   = ["tier=prod", "svccontroller.k3s.cattle.io/enablelb=true"]
     }
-    # Staging, MySQL standby and CI jobs. Its spare public IP is the fallback entry point during
-    # recovery. Container images and the BuildKit cache sit on the boot disk, hence its size.
+    # Staging, MySQL standby and CI. Also an etcd voter. No public address: reach it through the VPN.
+    # Container images and the BuildKit cache sit on the boot disk, hence its size.
     k3s-nonprod = {
-      role       = "k3s-agent", subnet = "e", ip = "10.10.2.10"
-      cores      = 6, memory = 12, core_fraction = 100, boot_disk_gb = 80, data_disk_gb = 64
-      data_mount = "/var/lib/rancher/k3s/storage"
-      public_ip  = true, security_groups = ["internal", "web"]
+      role       = "k3s-server", subnet = "e", ip = "10.10.2.10"
+      cores      = 6, memory = 12, core_fraction = 100, boot_disk_gb = 80, data_disk_gb = 16
+      data_disk_type = "network-ssd"
+      data_mount     = "/var/lib/rancher/k3s/storage"
+      public_ip  = false, security_groups = ["internal"]
       k3s_labels = ["tier=nonprod"], k3s_taints = ["dedicated=nonprod:NoSchedule"]
     }
     gitlab = {
       role       = "gitlab", subnet = "e", ip = "10.10.2.20"
-      cores      = 2, memory = 5, core_fraction = 50, boot_disk_gb = 30, data_disk_gb = 200
-      data_mount = "/var/opt/gitlab"
+      cores      = 2, memory = 4, core_fraction = 20, boot_disk_gb = 30, data_disk_gb = 80
+      data_disk_type = "network-hdd"
+      data_mount     = "/var/opt/gitlab"
       public_ip  = false, security_groups = ["internal"]
     }
-    vpn = {
-      role      = "vpn", subnet = "d", ip = "10.10.3.10"
-      cores     = 2, memory = 1, core_fraction = 20, boot_disk_gb = 15, data_disk_gb = 0
-      public_ip = true, security_groups = ["internal", "vpn"]
+    # Third etcd voter. OpenVPN runs on this host, not in the cluster, so the VPN stays up
+    # when k3s does not. Tainted so the only pods here are ones that tolerate it (none do).
+    k3s-d = {
+      role       = "k3s-server", subnet = "d", ip = "10.10.3.10"
+      cores      = 2, memory = 2, core_fraction = 50, boot_disk_gb = 15, data_disk_gb = 8
+      data_disk_type = "network-ssd"
+      data_mount     = "/var/lib/rancher/k3s/storage"
+      public_ip      = true, security_groups = ["internal", "vpn"], vpn = true
+      kubelet_args   = ["kube-reserved=cpu=100m,memory=256Mi", "system-reserved=cpu=100m,memory=256Mi", "eviction-hard=memory.available<100Mi,nodefs.available<10%"]
+      k3s_labels     = ["tier=quorum"], k3s_taints = ["dedicated=quorum:NoSchedule"]
     }
   }
 
   validation {
-    condition     = length([for v in var.vms : v if v.role == "k3s-server"]) == 1
-    error_message = "Exactly one VM must have role k3s-server."
+    condition     = length([for v in var.vms : v if v.role == "k3s-server"]) == 3 && length(distinct([for v in var.vms : v.subnet if v.role == "k3s-server"])) == 3
+    error_message = "etcd quorum needs three k3s-servers, each in a different zone."
   }
   validation {
-    condition     = length([for v in var.vms : v if v.role == "vpn"]) == 1
-    error_message = "Exactly one VM must have role vpn."
+    condition     = length([for v in var.vms : v if v.cluster_init]) == 1 && one([for v in var.vms : v.role if v.cluster_init]) == "k3s-server"
+    error_message = "Exactly one k3s-server must set cluster_init."
+  }
+  validation {
+    condition     = length([for v in var.vms : v if v.vpn]) == 1 && one([for v in var.vms : v.role if v.vpn]) == "k3s-server"
+    error_message = "OpenVPN must run on exactly one k3s-server."
   }
 }
 
@@ -157,8 +171,9 @@ variable "vcpu_budget" {
 }
 
 variable "disk_type" {
-  type    = string
-  default = "network-ssd"
+  description = "Boot disk type. Data disks set data_disk_type when they differ."
+  type        = string
+  default     = "network-hdd"
 }
 
 variable "gitlab_swap" {
@@ -193,7 +208,7 @@ variable "public_domain" {
 variable "public_hosts" {
   description = "Public A records (added by hand) pointing at the k3s-server's static IP."
   type        = list(string)
-  default     = ["app", "api"]
+  default     = ["app", "api", "po"]
 }
 
 variable "dns_ttl" {
@@ -219,6 +234,15 @@ variable "internal_hosts" {
 }
 
 # --- k3s ---------------------------------------------------------------------------------------
+
+variable "registry_pull" {
+  description = "Read-only GitLab deploy token written to /etc/rancher/k3s/registries.yaml on every k3s node. Supply it from registry-pull.sops.yaml; do not put the password in Git."
+  type = object({
+    username = string
+    password = string
+  })
+  sensitive = true
+}
 
 variable "k3s" {
   type = object({
@@ -300,7 +324,7 @@ variable "buckets" {
     gitlab = {
       writer  = "gitlab-backup", role = "storage.uploader", object_lock = true
       expire  = { "backups/" = 30 }
-      purpose = "GitLab backups, gitlab-secrets.json + gitlab.rb, and the age-encrypted easy-rsa PKI (pki/, kept)"
+      purpose = "GitLab backups, gitlab-secrets.json and gitlab.rb"
     }
     velero = {
       writer  = "velero", role = "storage.editor", object_lock = false

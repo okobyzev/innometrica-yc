@@ -1,6 +1,6 @@
 locals {
-  server_name = one([for k, v in var.vms : k if v.role == "k3s-server"])
-  vpn_name    = one([for k, v in var.vms : k if v.role == "vpn"])
+  server_name = one([for k, v in var.vms : k if v.cluster_init])
+  vpn_name    = one([for k, v in var.vms : k if v.vpn])
   server      = var.vms[local.server_name]
   vpn_vm      = var.vms[local.vpn_name]
 }

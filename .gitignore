@@ -1,0 +1,27 @@
+.DS_Store
+*.swp
+.tmp-*
+
+# Nested application and GitOps checkouts live in their own remotes.
+/fleet/
+/innometrica/
+/infra/fleet/
+/infra/fleet-*/
+/infra/x/
+/infra/b/
+
+# Database dumps and local Terraform state.
+/dumps/
+**/.terraform/
+**/terraform.tfstate
+**/terraform.tfstate.*
+**/terraform.tfvars
+
+# Private keys and VPN material.
+**/*id_rsa*
+**/*.pem
+**/id_fleet_ed25519
+/ssh-pubkeys/
+
+# Third-party disk unpacker, not part of this repo.
+/yc-nbs-export-unpack-0.1.0/

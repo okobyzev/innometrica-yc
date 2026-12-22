@@ -12,10 +12,11 @@ users:
 
 package_update: true
 package_upgrade: true
-packages: [curl, nftables, unattended-upgrades]
+packages: [curl, nftables, unattended-upgrades%{ if vpn ~}, openvpn, dnsmasq%{ endif ~}]
 %{ if data_mount != "" ~}
 
 # local-path PVs (MySQL, Loki cache, VictoriaMetrics) live on the separate data disk.
+# On the server, etcd is bind-mounted from that same SSD; the boot disk stays HDD.
 disk_setup:
   /dev/disk/by-id/virtio-data:
     table_type: gpt
@@ -29,6 +30,9 @@ fs_setup:
     overwrite: false
 mounts:
   - [LABEL=k3s-data, ${data_mount}, ext4, "defaults,nofail,noatime", "0", "2"]
+%{ if etcd_on_data ~}
+  - [${data_mount}/etcd-db, /var/lib/rancher/k3s/server/db, none, "bind,nofail", "0", "0"]
+%{ endif ~}
 %{ endif ~}
 
 write_files:
@@ -36,6 +40,11 @@ write_files:
     permissions: "0600"
     content: |
       ${indent(6, k3s_config)}
+  # Written before k3s starts, so the node can pull private images from the GitLab registry.
+  - path: /etc/rancher/k3s/registries.yaml
+    permissions: "0600"
+    content: |
+      ${indent(6, registries_yaml)}
   - path: /etc/systemd/resolved.conf.d/internal.conf
     content: |
       [Resolve]
@@ -67,12 +76,107 @@ write_files:
       ExecStop=/usr/sbin/nft delete table inet metadata_guard
       [Install]
       WantedBy=multi-user.target
+%{ if vpn ~}
+  - path: /etc/sysctl.d/90-vpn.conf
+    content: |
+      net.ipv4.ip_forward = 1
+      net.ipv4.conf.all.rp_filter = 2
+      net.ipv4.conf.default.rp_filter = 2
+  - path: /etc/nftables.d/openvpn.nft
+    content: |
+      table inet openvpn
+      delete table inet openvpn
+      table inet openvpn {
+        chain input {
+          type filter hook input priority -5; policy accept;
+          iifname "tun0" ip saddr 10.8.0.0/24 udp dport 53 accept
+          iifname "tun0" ip saddr 10.8.0.0/24 tcp dport 53 accept
+          iifname "tun0" ip saddr 10.8.0.0/24 tcp dport 22 accept
+          iifname "tun0" drop
+        }
+        chain forward {
+          type filter hook forward priority -5; policy accept;
+          ct state established,related accept
+          iifname "tun0" ip daddr ${vpc_cidr} accept
+          oifname "tun0" ip saddr ${vpc_cidr} ip daddr ${vpn_client_cidr} accept
+          iifname "tun0" drop
+        }
+      }
+  - path: /etc/systemd/system/openvpn-nft.service
+    content: |
+      [Unit]
+      Description=Firewall for OpenVPN clients
+      Before=openvpn-server@server.service
+      After=network-pre.target
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/sbin/nft -f /etc/nftables.d/openvpn.nft
+      ExecStop=/usr/sbin/nft delete table inet openvpn
+      [Install]
+      WantedBy=multi-user.target
+  - path: /etc/openvpn/server/server.conf
+    content: |
+      dev tun
+      proto udp
+      port ${vpn_port}
+      ca         /etc/openvpn/pki/ca.crt
+      cert       /etc/openvpn/pki/server.crt
+      key        /etc/openvpn/pki/server.key
+      crl-verify /etc/openvpn/pki/crl.pem
+      tls-crypt-v2 /etc/openvpn/pki/tls-crypt-v2-server.key
+      dh none
+      remote-cert-tls client
+      tls-version-min 1.2
+      data-ciphers AES-256-GCM:CHACHA20-POLY1305
+      topology subnet
+      server ${cidrhost(vpn_client_cidr, 0)} ${cidrnetmask(vpn_client_cidr)}
+      push "route ${cidrhost(vpc_cidr, 0)} ${cidrnetmask(vpc_cidr)}"
+      push "dhcp-option DNS ${vpn_ip}"
+      push "dhcp-option DOMAIN ${internal_domain}"
+      keepalive 10 60
+      user nobody
+      group nogroup
+      persist-key
+      persist-tun
+      verb 3
+  - path: /etc/dnsmasq.d/internal.conf
+    content: |
+      listen-address=${vpn_ip}
+      bind-interfaces
+      no-resolv
+      server=${vpc_resolver}
+      domain-needed
+      bogus-priv
+%{ for name, addr in dns_hosts ~}
+      address=/${name}.${internal_domain}/${addr}
+      local=/${name}.${internal_domain}/
+%{ endfor ~}
+      local=/${internal_domain}/
+%{ endif ~}
 
 runcmd:
   - [systemctl, restart, systemd-resolved]
   - [sysctl, --system]
   - [systemctl, enable, --now, metadata-guard.service]
+%{ if vpn ~}
+  - [systemctl, restart, dnsmasq]
+  - [systemctl, enable, --now, openvpn-nft.service]
+  - mkdir -p /etc/openvpn/pki && chmod 700 /etc/openvpn/pki
+%{ endif ~}
 %{ if data_mount != "" ~}
   - mkdir -p ${data_mount} && mount -a
 %{ endif ~}
+%{ if data_mount != "" && etcd_on_data ~}
+  - mkdir -p ${data_mount}/etcd-db /var/lib/rancher/k3s/server/db && mount -a
+%{ endif ~}
+%{ if cluster_init ~}
   - curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION='${k3s_version}' INSTALL_K3S_EXEC='${k3s_exec}' sh -s -
+%{ else ~}
+  - |
+    for i in $(seq 1 30); do
+      curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION='${k3s_version}' INSTALL_K3S_EXEC='${k3s_exec}' sh -s - && exit 0
+      sleep 20
+    done
+    exit 1
+%{ endif ~}

@@ -1,0 +1,13 @@
+[Unit]
+Description=Firewall for OpenVPN clients
+Before=openvpn-server@server.service
+After=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/nftables.d/openvpn.nft
+ExecStop=/usr/sbin/nft delete table inet openvpn
+
+[Install]
+WantedBy=multi-user.target

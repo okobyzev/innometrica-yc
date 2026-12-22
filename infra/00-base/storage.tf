@@ -70,8 +70,14 @@ resource "yandex_storage_bucket" "this" {
     content {
       id      = "expire-${lifecycle_rule.key == "" ? "all" : trimsuffix(lifecycle_rule.key, "/")}"
       enabled = true
-      filter {
-        prefix = lifecycle_rule.key
+      # The live rules with a prefix already use filter. Rules with an empty prefix
+      # (the whole bucket) do not, and adding filter is a change.
+      prefix = lifecycle_rule.key == "" ? "" : null
+      dynamic "filter" {
+        for_each = lifecycle_rule.key == "" ? [] : [lifecycle_rule.key]
+        content {
+          prefix = filter.value
+        }
       }
       expiration {
         days = lifecycle_rule.value
@@ -80,11 +86,9 @@ resource "yandex_storage_bucket" "this" {
   }
 
   lifecycle_rule {
-    id      = "cleanup"
-    enabled = true
-    filter {
-      prefix = ""
-    }
+    id                                     = "cleanup"
+    enabled                                = true
+    prefix                                 = ""
     abort_incomplete_multipart_upload_days = 3
     noncurrent_version_expiration {
       days = each.value.object_lock ? var.object_lock_days + 1 : 30
