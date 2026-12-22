@@ -11,10 +11,11 @@ users:
 %{ for k in ssh_keys ~}
       - ${k}
 %{ endfor ~}
+      - 'restrict,command="/usr/local/sbin/gitlab-receive-cert" ${cert_sync_pub}'
 
 package_update: true
 package_upgrade: true
-packages: [curl, ca-certificates, openssh-server, easy-rsa, age, lego, unattended-upgrades]
+packages: [curl, ca-certificates, openssl, openssh-server, age, lego, unattended-upgrades]
 
 disk_setup:
   /dev/disk/by-id/virtio-data:
@@ -44,6 +45,10 @@ write_files:
   - path: /etc/sysctl.d/90-gitlab.conf
     content: |
       vm.swappiness=10
+  - path: /usr/local/sbin/gitlab-receive-cert
+    permissions: "0755"
+    encoding: b64
+    content: ${receive_cert_b64}
 
 runcmd:
   - [systemctl, restart, systemd-resolved]

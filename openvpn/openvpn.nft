@@ -1,0 +1,33 @@
+#!/usr/sbin/nft -f
+# Firewall for VPN clients on k3s-d.
+# This is its own table. Loading it does not flush k3s rules or the metadata_guard table.
+# The Yandex security group still allows UDP 1194 and break-glass SSH from the internet.
+# Policy stays accept, so traffic that is not from tun0 is left to k3s and the security group.
+
+table inet openvpn
+delete table inet openvpn
+
+table inet openvpn {
+  chain input {
+    type filter hook input priority -5; policy accept;
+
+    # A connected client may query dnsmasq on 10.10.3.10 and SSH to this host.
+    # Nothing else on this host: not the kubelet, not etcd, not the metadata address.
+    iifname "tun0" ip saddr 10.8.0.0/24 udp dport 53 accept
+    iifname "tun0" ip saddr 10.8.0.0/24 tcp dport 53 accept
+    iifname "tun0" ip saddr 10.8.0.0/24 tcp dport 22 accept
+    iifname "tun0" drop
+  }
+
+  chain forward {
+    type filter hook forward priority -5; policy accept;
+
+    # Internal hosts. 10.10.1.10 k3s-prod, 10.10.2.10 k3s-nonprod, 10.10.2.20 gitlab.
+    # This host (10.10.3.10) is reached in the input chain, not here.
+    # A client may not use this host as a gateway to the internet.
+    ct state established,related accept
+    iifname "tun0" ip daddr 10.10.0.0/16 accept
+    oifname "tun0" ip saddr 10.10.0.0/16 ip daddr 10.8.0.0/24 accept
+    iifname "tun0" drop
+  }
+}

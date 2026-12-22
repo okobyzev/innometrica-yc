@@ -1,0 +1,11 @@
+# Terraform does not load this file by itself. From infra/:
+#   export TF_CLI_CONFIG_FILE="$PWD/terraform.rc"
+provider_installation {
+  network_mirror {
+    url     = "https://terraform-mirror.yandexcloud.net/"
+    include = ["registry.terraform.io/*/*"]
+  }
+  direct {
+    exclude = ["registry.terraform.io/*/*"]
+  }
+}

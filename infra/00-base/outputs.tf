@@ -1,5 +1,5 @@
 output "public_ips" {
-  description = "Static public IPs. Public hosts point at the k3s server; k3s-nonprod is the recovery fallback; .ovpn profiles use the vpn VM."
+  description = "The two static public IPs: k3s-prod for the apps, k3s-d for OpenVPN. Everything else is reached through the VPN."
   value       = local.public_ip
 }
 

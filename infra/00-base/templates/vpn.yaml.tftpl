@@ -1,6 +1,6 @@
 #cloud-config
-# OpenVPN starts once the PKI files from the easy-rsa CA on the gitlab VM are copied to
-# /etc/openvpn/pki/ (see the plan, section 9): `systemctl enable --now openvpn-server@server`.
+# OpenVPN starts once the server files are copied into /etc/openvpn/pki/ from the admin
+# machine (openvpn/05-push-server.sh). The CA private key stays on that machine.
 hostname: ${hostname}
 users:
   - name: ops
@@ -19,7 +19,42 @@ packages: [openvpn, dnsmasq, nftables, unattended-upgrades]
 write_files:
   - path: /etc/sysctl.d/90-vpn.conf
     content: |
-      net.ipv4.ip_forward=1
+      net.ipv4.ip_forward = 1
+      net.ipv4.conf.all.rp_filter = 2
+      net.ipv4.conf.default.rp_filter = 2
+  - path: /etc/nftables.d/openvpn.nft
+    content: |
+      table inet openvpn
+      delete table inet openvpn
+      table inet openvpn {
+        chain input {
+          type filter hook input priority -5; policy accept;
+          iifname "tun0" ip saddr 10.8.0.0/24 udp dport 53 accept
+          iifname "tun0" ip saddr 10.8.0.0/24 tcp dport 53 accept
+          iifname "tun0" ip saddr 10.8.0.0/24 tcp dport 22 accept
+          iifname "tun0" drop
+        }
+        chain forward {
+          type filter hook forward priority -5; policy accept;
+          ct state established,related accept
+          iifname "tun0" ip daddr ${vpc_cidr} accept
+          oifname "tun0" ip saddr ${vpc_cidr} ip daddr ${vpn_client_cidr} accept
+          iifname "tun0" drop
+        }
+      }
+  - path: /etc/systemd/system/openvpn-nft.service
+    content: |
+      [Unit]
+      Description=Firewall for OpenVPN clients
+      Before=openvpn-server@server.service
+      After=network-pre.target
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/sbin/nft -f /etc/nftables.d/openvpn.nft
+      ExecStop=/usr/sbin/nft delete table inet openvpn
+      [Install]
+      WantedBy=multi-user.target
   - path: /etc/openvpn/server/server.conf
     content: |
       dev tun
@@ -56,10 +91,12 @@ write_files:
       bogus-priv
 %{ for name, addr in dns_hosts ~}
       address=/${name}.${internal_domain}/${addr}
+      local=/${name}.${internal_domain}/
 %{ endfor ~}
       local=/${internal_domain}/
 
 runcmd:
   - [sysctl, --system]
   - [systemctl, restart, dnsmasq]
+  - [systemctl, enable, --now, openvpn-nft.service]
   - mkdir -p /etc/openvpn/pki && chmod 700 /etc/openvpn/pki

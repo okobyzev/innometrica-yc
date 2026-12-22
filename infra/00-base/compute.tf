@@ -22,18 +22,21 @@ locals {
 
   k3s_server_raw = {
     for k, v in var.vms : k => merge({
-      "cluster-init"                = true
+      "cluster-init"                = v.cluster_init ? true : null
+      "server"                      = v.cluster_init ? null : "https://${var.vms[local.server_name].ip}:6443"
       "token"                       = random_password.k3s_token.result
       "node-ip"                     = v.ip
-      "node-external-ip"            = lookup(local.public_ip, k, null)
+      "node-external-ip"            = contains(v.security_groups, "web") ? lookup(local.public_ip, k, null) : null
+      # k3s otherwise advertises node-external-ip, which VPC nodes cannot reach on 6443.
+      "advertise-address"           = v.ip
       "cluster-cidr"                = var.k3s.cluster_cidr
       "service-cidr"                = var.k3s.service_cidr
-      "tls-san"                     = ["k3s.${var.internal_domain}", v.ip]
+      "tls-san"                     = concat(["k3s.${var.internal_domain}", v.ip], contains(v.security_groups, "web") ? compact([lookup(local.public_ip, k, "")]) : [])
       "write-kubeconfig-mode"       = "0600"
       "secrets-encryption"          = true
       "node-label"                  = v.k3s_labels
       "node-taint"                  = v.k3s_taints
-      "kubelet-arg"                 = var.k3s.kubelet_args
+      "kubelet-arg"                 = v.kubelet_args != null ? v.kubelet_args : var.k3s.kubelet_args
       "etcd-snapshot-schedule-cron" = var.k3s.etcd_snapshot_cron
       "etcd-snapshot-retention"     = var.k3s.etcd_snapshot_retention
     }, local.etcd_s3) if v.role == "k3s-server"
@@ -65,17 +68,39 @@ locals {
   user_data = {
     for k, v in var.vms : k => (
       startswith(v.role, "k3s-") ? templatefile("${path.module}/templates/k3s-node.yaml.tftpl", merge(local.cloud_init_common, {
-        hostname     = k
-        k3s_exec     = v.role == "k3s-server" ? "server" : "agent"
-        k3s_config   = local.k3s_config[k]
-        k3s_version  = var.k3s.version
-        cluster_cidr = var.k3s.cluster_cidr
-        data_mount   = v.data_disk_gb > 0 ? v.data_mount : ""
+        hostname        = k
+        k3s_exec        = v.role == "k3s-server" ? "server" : "agent"
+        k3s_config      = local.k3s_config[k]
+        k3s_version     = var.k3s.version
+        cluster_cidr    = var.k3s.cluster_cidr
+        cluster_init    = v.cluster_init
+        data_mount      = v.data_disk_gb > 0 ? v.data_mount : ""
+        etcd_on_data    = v.role == "k3s-server"
+        vpn             = v.vpn
+        vpc_cidr        = var.vpc_cidr
+        vpn_client_cidr = var.vpn.client_cidr
+        vpn_port        = var.vpn.port
+        vpn_ip          = v.ip
+        vpc_resolver    = cidrhost(var.subnets[v.subnet].cidr, 2)
+        dns_hosts       = { for name, vm in var.internal_hosts : name => var.vms[vm].ip }
+        # k3s reads this before the first image pull. The registry certificate is Let's Encrypt.
+        registries_yaml = yamlencode({
+          configs = {
+            "registry.${var.internal_domain}" = {
+              auth = {
+                username = var.registry_pull.username
+                password = var.registry_pull.password
+              }
+            }
+          }
+        })
       })) :
       v.role == "gitlab" ? templatefile("${path.module}/templates/gitlab.yaml.tftpl", merge(local.cloud_init_common, {
-        hostname   = k
-        data_mount = v.data_mount
-        swap_size  = var.gitlab_swap
+        hostname         = k
+        data_mount       = v.data_mount
+        swap_size        = var.gitlab_swap
+        receive_cert_b64 = base64encode(file("${path.module}/../../gitlab/receive-cert.sh"))
+        cert_sync_pub    = trimspace(file("${path.module}/../../gitlab/cert-sync.pub"))
       })) :
       templatefile("${path.module}/templates/vpn.yaml.tftpl", merge(local.cloud_init_common, {
         hostname        = k
@@ -97,7 +122,7 @@ resource "yandex_compute_disk" "data" {
   for_each = local.data_disks
   name     = "${each.key}-data"
   zone     = var.subnets[each.value.subnet].zone
-  type     = var.disk_type
+  type     = coalesce(each.value.data_disk_type, var.disk_type)
   size     = each.value.data_disk_gb
 
   lifecycle {
