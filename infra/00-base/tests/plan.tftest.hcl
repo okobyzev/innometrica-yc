@@ -63,6 +63,10 @@ run "layout" {
     error_message = "only k3s-prod initializes etcd; the other zones join it, and OpenVPN runs on k3s-d"
   }
   assert {
+    condition     = !strcontains(yandex_compute_instance.vm["k3s-nonprod"].metadata["user-data"], "dedicated=nonprod") && !strcontains(yandex_compute_instance.vm["k3s-prod"].metadata["user-data"], "node-taint") && strcontains(yandex_compute_instance.vm["k3s-d"].metadata["user-data"], "dedicated=quorum:NoSchedule")
+    error_message = "k3s-nonprod is schedulable; only k3s-d keeps the quorum taint"
+  }
+  assert {
     condition     = yandex_compute_disk.data["k3s-d"].type == "network-ssd" && yandex_compute_disk.data["k3s-d"].size == 8 && yandex_compute_instance.vm["k3s-d"].network_interface[0].nat
     error_message = "k3s-d keeps etcd on an 8 GB SSD and holds the VPN public IP"
   }

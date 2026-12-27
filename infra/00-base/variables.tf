@@ -116,13 +116,15 @@ variable "vms" {
     }
     # Staging, MySQL standby and CI. Also an etcd voter. No public address: reach it through the VPN.
     # Container images and the BuildKit cache sit on the boot disk, hence its size.
+    # No taint: k3s-prod and k3s-nonprod are both schedulable. CI, dumps and the
+    # MySQL standby still select tier=nonprod.
     k3s-nonprod = {
       role       = "k3s-server", subnet = "e", ip = "10.10.2.10"
       cores      = 6, memory = 12, core_fraction = 100, boot_disk_gb = 80, data_disk_gb = 16
       data_disk_type = "network-ssd"
       data_mount     = "/var/lib/rancher/k3s/storage"
       public_ip  = false, security_groups = ["internal"]
-      k3s_labels = ["tier=nonprod"], k3s_taints = ["dedicated=nonprod:NoSchedule"]
+      k3s_labels = ["tier=nonprod"]
     }
     gitlab = {
       role       = "gitlab", subnet = "e", ip = "10.10.2.20"
